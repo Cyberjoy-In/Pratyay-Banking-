@@ -39,6 +39,170 @@ test('production frontend does not hard-code a localhost API origin', () => {
   assert.match(html, /window\.SECUREPAY_API_ORIGIN/);
 });
 
+test('registration requires and securely carries a mobile number', () => {
+  const register = fs.readFileSync(path.join(__dirname, '..', 'lib', 'api', 'register.js'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.match(register, /mobile_number: rawMobile/);
+  assert.match(register, /const mobileRegex = \/\^\\\+\?\[1-9\]\\d\{9,14\}\$\//);
+  assert.match(register, /if \(!mobileRegex\.test\(mobile_number\)\)/);
+  assert.match(register, /full_name, email: normalizedEmail, mobile_number, password_hash/);
+  assert.match(html, /id="reg-mobile"/);
+  assert.match(html, /type="tel" id="reg-mobile"/);
+  assert.match(html, /mobile_number: mobile/);
+});
+
+test('admin users include mobile numbers with a safe missing-value fallback', () => {
+  const admin = fs.readFileSync(path.join(__dirname, '..', 'lib', 'api', 'admin.js'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.match(admin, /mobile_number: 1/);
+  assert.match(admin, /mobile_number.*_id/);
+  assert.match(html, /<th>Mobile<\/th>/);
+  assert.match(html, /item\.mobile_number \|\| 'Not provided'/);
+});
+
+test('identity intelligence is admin-only, selected-user driven, and read-only configured', () => {
+  const admin = fs.readFileSync(path.join(__dirname, '..', 'lib', 'api', 'admin.js'), 'utf8');
+  const identity = fs.readFileSync(path.join(__dirname, '..', 'lib', 'api', '_identity.js'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.match(admin, /section === 'identity-users'/);
+  assert.match(admin, /action === 'IDENTITY_LOOKUP'/);
+  assert.match(admin, /lookupIdentity\(\{ email: target\.email, mobile_number: target\.mobile_number \}, body\.source\)/);
+  assert.match(identity, /new DatabaseSync\(resolvedPath, \{ readOnly: true \}\)/);
+  assert.match(identity, /lookup_values/);
+  assert.match(identity, /lookup_records/);
+  assert.match(identity, /SignalHire lookup service/);
+  assert.match(identity, /OSINT_LOOKUP_URL/);
+  assert.match(identity, /AbortController/);
+  assert.match(identity, /startsWith\('91'\)/);
+  assert.match(html, /adminRequest\('identity-users'/);
+  assert.match(html, /body: \{ action: 'IDENTITY_LOOKUP', user_id: userId, source \}/);
+  assert.doesNotMatch(html, /IDENTITY_DB_PATH/);
+  assert.match(html, /if \(quiet\) return;/);
+  assert.match(html, /identity-controls/);
+  assert.match(html, /if \(selected\) void lookupIdentityCustomer\(\)/);
+});
+
+test('OSINT identity adapter preserves Google profile, photos, contributions and reviews without other providers', async () => {
+  const identity = require('../lib/api/_identity');
+  const previousProvider = process.env.IDENTITY_PROVIDER;
+  const previousUrl = process.env.OSINT_LOOKUP_URL;
+  const previousFetch = global.fetch;
+  process.env.IDENTITY_PROVIDER = 'osint';
+  process.env.OSINT_LOOKUP_URL = 'http://127.0.0.1:5000/api/investigate';
+  global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, result: {
+    account: { found: true, status: 'ACCOUNT FOUND', name: 'Example Person', gaia_id: '123', profile_image_url: 'https://example.com/profile.jpg', raw: { secret: 'omit' } },
+    profile: { maps_contributor_id: '123', association_verified: false, maps_id_source: 'ghunt_person_id_candidate' },
+    maps: { status: 'Success', contributor: { name: 'Example Person', thumbnail: 'https://example.com/maps.jpg', points: 0, contributions: { reviews: 30, photos: 0 } }, reviews: Array.from({ length: 30 }, (_, index) => ({ rating: 4, snippet: `Review ${index}`, place_info: { title: 'Example place', address: 'Public place', gps_coordinates: { latitude: 0, longitude: 1 } }, response: { snippet: 'Thank you' }, api_key: 'omit' })) },
+    enrich: { found: true, status: 'PROFILE FOUND', name: 'Example Person', linkedin: 'https://www.linkedin.com/in/example', company: 'Example Co', title: 'Analyst' }
+  } }) });
+  try {
+    const result = await identity.lookupIdentity({ email: 'example@gmail.com', mobile_number: '+91 9876543210' });
+    assert.equal(result.status, 'MATCHED');
+    assert.equal(result.match_count, 1);
+    assert.match(result.matches[0].display_value, /Google account/);
+    assert.equal(result.google.account.profile_image_url, 'https://example.com/profile.jpg');
+    assert.equal(result.google.maps.contributor.thumbnail, 'https://example.com/maps.jpg');
+    assert.equal(result.google.maps.contributor.contributions.photos, 0);
+    assert.equal(result.google.maps.reviews.length, 30);
+    assert.equal(result.google.maps.reviews[29].place_info.gps_coordinates.latitude, 0);
+    assert.equal(result.google.maps.reviews[29].response.snippet, 'Thank you');
+    assert.equal(result.google.profile.association_verified, false);
+    assert.doesNotMatch(JSON.stringify(result), /secret|api_key|linkedin|Example Co|Nested data omitted/i);
+  } finally {
+    if (previousProvider == null) delete process.env.IDENTITY_PROVIDER; else process.env.IDENTITY_PROVIDER = previousProvider;
+    if (previousUrl == null) delete process.env.OSINT_LOOKUP_URL; else process.env.OSINT_LOOKUP_URL = previousUrl;
+    global.fetch = previousFetch;
+  }
+});
+
+test('Google provider failures stay visible and are not counted as matches', async () => {
+  const { osintLookup } = require('../lib/api/_identity');
+  const oldFetch = global.fetch; const oldUrl = process.env.OSINT_LOOKUP_URL;
+  process.env.OSINT_LOOKUP_URL = 'http://127.0.0.1:5000/api/investigate';
+  try {
+    global.fetch = async () => ({ ok: true, json: async () => ({ ok: true, result: { account: { found: false, status: 'GHUNT AUTHENTICATION REQUIRED', error: 'No valid GHunt session is available.' }, enrich: { found: true, name: 'Unrelated profile' } } }) });
+    const result = await osintLookup({ email: 'example@gmail.com' });
+    assert.equal(result.status, 'UNAVAILABLE');
+    assert.equal(result.match_count, 0);
+    assert.equal(result.google.account.error, 'No valid GHunt session is available.');
+    assert.doesNotMatch(JSON.stringify(result), /Unrelated profile/);
+    global.fetch = async () => { throw new TypeError('fetch failed'); };
+    await assert.rejects(osintLookup({ email: 'example@gmail.com' }), /could not be reached/);
+    global.fetch = async () => ({ ok: false, status: 503 });
+    await assert.rejects(osintLookup({ email: 'example@gmail.com' }), /HTTP 503/);
+  } finally { global.fetch = oldFetch; if (oldUrl == null) delete process.env.OSINT_LOOKUP_URL; else process.env.OSINT_LOOKUP_URL = oldUrl; }
+});
+
+test('mobile lookup uses the read-only local database independently of Google and preserves stored fields', async () => {
+  const { DatabaseSync } = require('node:sqlite'); const os = require('node:os');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'securepay-identity-'));
+  const file = path.join(directory, 'test.db'); const db = new DatabaseSync(file);
+  db.exec('CREATE TABLE lookup_records(record_id INTEGER PRIMARY KEY, record_json TEXT); CREATE TABLE lookup_values(field TEXT, normalized_value TEXT, display_value TEXT, record_id INTEGER); CREATE INDEX lookup_identifier ON lookup_values(field, normalized_value);');
+  db.prepare('INSERT INTO lookup_records VALUES (?, ?)').run(1, JSON.stringify({ name: 'Local fixture', email: 'stored@example.test', mobile: '9876543210', password: 'omit' }));
+  db.prepare('INSERT INTO lookup_values VALUES (?, ?, ?, ?)').run('mobile', '9876543210', '9876543210', 1); db.close();
+  const previous = process.env.IDENTITY_DB_PATH; const oldFetch = global.fetch;
+  process.env.IDENTITY_DB_PATH = file; global.fetch = async () => { throw new Error('Google must not be called for mobile lookup'); };
+  try {
+    const { lookupIdentity } = require('../lib/api/_identity');
+    const result = await lookupIdentity({ email: 'not-a-gmail-address', mobile_number: '+91 9876543210' }, 'mobile');
+    assert.equal(result.match_count, 1); assert.deepEqual(result.matches[0].matched_identifiers, ['mobile']);
+    assert.equal(result.matches[0].record.email, 'stored@example.test'); assert.equal(result.matches[0].record.password, undefined);
+    assert.equal((await lookupIdentity({ mobile_number: '9876543211' }, 'mobile')).status, 'NO_MATCH');
+    assert.throws(() => lookupIdentity({ mobile_number: 'invalid' }, 'mobile'), /invalid registered mobile/);
+    const verify = new DatabaseSync(file, { readOnly: true }); assert.equal(verify.prepare('SELECT COUNT(*) AS n FROM lookup_records').get().n, 1); verify.close();
+  } finally { global.fetch = oldFetch; if (previous == null) delete process.env.IDENTITY_DB_PATH; else process.env.IDENTITY_DB_PATH = previous; fs.unlinkSync(file); fs.rmdirSync(directory); }
+});
+
+function identityFrontend(overrides = {}) {
+  const vm = require('node:vm'); const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const context = vm.createContext({ URL, adminEscape: value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'), ...overrides });
+  vm.runInContext(html.slice(html.indexOf('let identityCustomers = []'), html.indexOf('const adminMetricTargets =')), context);
+  return context;
+}
+
+test('lookup audits are retained locally and excluded from Telegram claims and retries', () => {
+  const admin = fs.readFileSync(path.join(__dirname, '..', 'lib/api/admin.js'), 'utf8');
+  const outbox = fs.readFileSync(path.join(__dirname, '..', 'lib/api/_audit-outbox.js'), 'utf8');
+  assert.match(admin, /lookup_match_count: lookup.match_count \}, \{ auditReady: false, deliveryStatus: 'NOT_REQUIRED' \}/);
+  assert.equal((outbox.match(/\['ADMIN_ACCESS_GRANTED', 'ADMIN_ACCESS_DENIED', 'IDENTITY_LOOKUP'\]/g) || []).length, 2);
+});
+
+test('mobile matches display all available record fields inline', () => {
+  const view = identityFrontend();
+  const markup = view.renderIdentityMobile({ lookup: { matches: [{ record: { mobile: '9876543210', name: 'Fixture Person', fname: 'Fixture Parent', address: 'Fixture address', alt: '9876543211' } }] } });
+  for (const text of ['9876543210', 'Fixture Person', 'Fixture Parent', 'Fixture address', '9876543211']) assert.ok(markup.includes(text));
+  assert.doesNotMatch(markup, /View details| hidden/);
+});
+
+test('Google tabs render photos, review details and safe missing-data states', () => {
+  const view = identityFrontend();
+  const markup = view.renderIdentityGoogleProfile({ account: { name: '<script>alert(1)</script>', found: true, profile_image_url: 'https://example.com/photo.jpg' }, profile: { maps_contributor_id: '123', association_verified: false }, maps: { contributor: { thumbnail: 'https://example.com/maps.jpg', contributions: { photos: 0 } }, reviews: Array.from({ length: 6 }, () => ({ rating: 4, snippet: '<img src=x onerror=alert(1)>', link: 'javascript:alert(1)', place_info: { title: 'Example place' }, response: { snippet: 'Owner reply' } })) } });
+  assert.equal((markup.match(/role="tab"/g) || []).length, 4);
+  assert.match(markup, /src="https:\/\/example.com\/photo.jpg"/); assert.match(markup, /src="https:\/\/example.com\/maps.jpg"/);
+  assert.match(markup, /Candidate \(unverified\)/); assert.match(markup, /Owner reply/); assert.match(markup, /data-extra-review hidden/);
+  assert.match(markup, /&lt;script&gt;/); assert.doesNotMatch(markup, /<script>|href="javascript:|<img src=x/);
+  assert.match(view.renderIdentityGoogleProfile({ account: { status: 'UNAVAILABLE', error: 'Authenticate in OSINT PLATFORM' } }), /Authenticate in OSINT PLATFORM/);
+});
+
+test('local results render before Google finishes and stale customer responses cannot replace the current selection', async () => {
+  const elements = Object.fromEntries(['identity-results', 'identity-google-results', 'identity-mobile-results', 'identity-run-button'].map(id => [id, { innerHTML: '', setAttribute() {} }]));
+  elements['identity-customer-select'] = { value: 'first' };
+  const pending = new Map();
+  const view = identityFrontend({ document: { getElementById: id => elements[id] }, adminRequest: (section, options) => new Promise(resolve => pending.set(`${options.body.user_id}:${options.body.source}`, resolve)), showToast() {} });
+  const first = view.lookupIdentityCustomer();
+  pending.get('first:mobile')({ lookup: { status: 'NO_MATCH', matches: [], source: 'First local result' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(elements['identity-mobile-results'].innerHTML, /First local result/);
+  elements['identity-customer-select'].value = 'second'; const second = view.lookupIdentityCustomer();
+  pending.get('first:google')({ lookup: { google: { account: { name: 'Stale account' } } } }); await first;
+  assert.doesNotMatch(elements['identity-google-results'].innerHTML, /Stale account/);
+  pending.get('second:google')({ lookup: { status: 'ERROR', error: 'Google unavailable' } });
+  pending.get('second:mobile')({ lookup: { status: 'NO_MATCH', matches: [], source: 'Second local result' } }); await second;
+  assert.match(elements['identity-google-results'].innerHTML, /Google unavailable/);
+  assert.match(elements['identity-mobile-results'].innerHTML, /Second local result/);
+  assert.equal(elements['identity-run-button'].disabled, false);
+});
+
 test('FD closure uses an in-page confirmation and password change confirms the new password', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert.match(html, /id="fd-closure-modal"/);

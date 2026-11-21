@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 
 const apiRouter = require('./lib/api/router');
+const { startAuditRetryWorker } = require('./lib/api/_audit-outbox');
 
 function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, {
@@ -67,5 +68,6 @@ const server = http.createServer(async (req, res) => {
 
 const port = Number(process.env.PORT || 3000);
 server.listen(port, () => {
+  startAuditRetryWorker();
   console.log(`SecurePay running at http://localhost:${port}`);
 });

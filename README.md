@@ -1,189 +1,273 @@
-# Secure-Pay
+# PRATYAY
 
-## Payments with security built into every step.
+**Banking System Prototype**
 
-**Secure-Pay** is a modern Node.js payment dashboard designed to help teams manage account transfers, verify high-risk transactions, and maintain a clear, auditable transaction history.
+PRATYAY is a security-focused banking workflow prototype for customer accounts, internal transfers, lending, fixed deposits, card operations, identity intelligence, administrator review, and transaction audit delivery.
 
-When a payment requires additional scrutiny, Secure-Pay activates a step-up verification workflow designed to add another layer of protection before the transaction proceeds.
+- **Development period:** 22 July 2026 to 22 November 2026
+- **Developer / repository owner:** Cyberjoy-In
+- **Repository compatibility:** the existing package name, API paths, database names, and environment-variable names remain `securepay` so the application configuration is not broken by the visual rebrand.
 
-**Secure your payments. Verify with confidence. Keep your operations informed.**
+## What is implemented
 
-## Security that steps up when risk rises
+### Customer banking
 
-Not every transaction needs the same level of verification.
+- Customer registration with bcrypt password hashing.
+- Login with seven-day JWT sessions, account-status checks, rate limiting, and token-version invalidation after password changes.
+- Automatic account creation during registration with a server-generated account number and opening balance.
+- Authenticated balance and transaction synchronisation through `/api/sync`.
+- Internal account-to-account transfers with validation, idempotency keys, receiver approval, and MongoDB transaction settlement.
+- Sender/receiver token exchange for the step-up transfer workflow, with camera-consent and audit-capture steps in the UI.
+- Customer password change, logout, and account activity display.
 
-Secure-Pay can flag higher-risk payment activity and initiate a controlled verification sequence before sensitive operations continue.
+### Loans
 
-### High-risk verification workflow
+- Customer loan applications with amount, purpose, employment, income, and tenure details.
+- Illustrative 12% annual EMI calculation and an `UNDER_REVIEW` workflow.
+- Reviewer/admin approval or rejection, followed by protected disbursement.
+- Repayments split into interest and principal, with `ACTIVE` and `CLOSED` states.
+- Idempotency and audit events for application, decision, disbursement, and repayment actions.
 
-**1. Transaction flagged**
+### Fixed deposits
 
-A potentially high-risk payment is identified for additional verification.
+- Authenticated opening and listing through `/api/fds`.
+- 12-, 24-, and 36-month products with illustrative 7.10% simple annual interest and a ₹5,000 minimum.
+- Balance debit, maturity-date calculation, premature closure, settlement, and ledger entries in MongoDB transactions.
+- Protected maturity processing for an administrator/reviewer or a separately configured worker token.
 
-↓
+### Cards
 
-**2. Biometric consent**
+- Card application, reviewer/admin approval and activation, customer block/unblock, and daily-limit updates.
+- Masked card records only; full card numbers, CVVs, and real card credentials are not created.
+- Server-side daily spending checks and simulated payments through `/api/cards`.
 
-The user is clearly informed and must provide consent before biometric capture is initiated.
+### Administrator workspace
 
-↓
+- Role-protected administrator/reviewer access through `/api/admin`.
+- Paginated dashboard views for customers, transactions, loans, fixed deposits, cards, and audit events.
+- Identity lookup, loan decisions, card decisions, account suspension/reactivation, and authorized audit retry.
+- `npm run bootstrap-admin` promotes an already registered account identified by `ADMIN_EMAIL`; it does not create an account or change the password.
 
-**3. Out-of-band verification**
+### Identity Intelligence
 
-A token-pair exchange between the sender and receiver provides an additional verification signal outside the primary transaction flow.
+- Administrator/reviewer-only lookup of an existing customer selected from MongoDB.
+- Google enrichment through the separately running OSINT PLATFORM service when configured.
+- Mobile lookup through the configured read-only SQLite identity database.
+- Google and mobile lookups run independently. Raw enrichment results are returned to the authorized workspace and are not persisted as MongoDB customer data.
+- Each lookup creates an `IDENTITY_LOOKUP` audit event. Identity lookup events are excluded from Telegram delivery by the audit outbox.
 
-↓
+### Audit and Telegram delivery
 
-**4. Server-side security gateway**
+- Financial operations commit an audit event with the database operation.
+- The browser can then attach explicit camera consent, an optional JPEG snapshot, user-agent/IP telemetry, and location data through `/api/audit`.
+- Ready audit events are sent through the server-side Telegram Bot API integration when configured.
+- The MongoDB outbox uses bounded retries and delivery states (`PENDING`, `PROCESSING`, `DELIVERED`, and `FAILED`). Delivered photo data is cleared from the outbox.
 
-The verification event is processed through the server-side audit gateway, keeping sensitive operational credentials away from the browser.
+## Actual architecture
 
-↓
+```text
+Customer/admin browser (index.html)
+              |
+              v
+Node.js HTTP server + shared API router
+  local: server.js       hosted: api/[...path].js on Vercel
+              |
+              v
+MongoDB primary store
+  users, accounts, transactions, ledgers, loans, FDs, cards, audit events
 
-**5. Security operations dispatch**
+Identity Intelligence uses separate read-only sources:
+  OSINT PLATFORM HTTP API       SQLite identity database
 
-Configured audit information can be forwarded to the designated security operations channel for review and response.
+Audit delivery:
+  MongoDB audit outbox -> Telegram Bot API
+```
 
-## Your credentials stay server-side
+MongoDB is the source of truth for application customers, accounts, financial records, authorization, and audit events. The OSINT service and the local SQLite identity source are external/read-only enrichment sources; they are not MongoDB replicas and their raw results are not saved to MongoDB.
 
-Sensitive infrastructure credentials should never live in your frontend.
+## Technologies used
 
-Secure-Pay's audit gateway is designed so that environment secrets, including database credentials, JWT signing secrets, and Telegram bot credentials, are accessed exclusively by the server.
+| Area | Technology actually used |
+| --- | --- |
+| Frontend | Single-page HTML, CSS, vanilla JavaScript, inline SVG, browser `fetch`, `localStorage`, `MediaDevices`, and Canvas JPEG capture |
+| Local backend | Node.js core HTTP server and a custom API router |
+| Hosted backend | Vercel catch-all function at `api/[...path].js` using the same shared router |
+| Database | MongoDB through the official `mongodb` driver |
+| Local identity source | Node `node:sqlite`, opened read-only |
+| Authentication | `bcrypt` password hashes and `jsonwebtoken` JWTs |
+| Audit delivery | Telegram Bot API through server-side credentials and a MongoDB outbox |
+| Market lookup | Finnhub API through a server-side API key |
+| IP context | Client-side lookup through `ipapi.co` when enabled by the workflow |
+| Testing | Node built-in `node:test` security test suite and Node syntax checks |
 
-The browser does **not** receive:
+There is no React, Express, Tailwind, frontend bundler, or ORM in the current implementation.
 
-- Database connection credentials
-- JWT signing secrets
-- Telegram bot tokens
-- Server-side environment variables
-- Other private infrastructure credentials
+## Endpoints and data flow
 
-This separation helps reduce the risk of accidentally exposing operational secrets through client-side code, browser storage, or public configuration.
+The browser uses same-origin relative API paths by default. The main routes are:
 
-## One dashboard. Complete transaction visibility.
+| Route | Purpose |
+| --- | --- |
+| `/api/register` | Register a customer and create an account |
+| `/api/login` | Authenticate a customer, reviewer, or administrator |
+| `/api/sync` | Return the signed-in customer's balance and recent transactions |
+| `/api/change-password` | Change the password and increment the token version |
+| `/api/transfer` | Validate and initiate an internal transfer |
+| `/api/approve` | Receiver-side approval and final transfer settlement |
+| `/api/portfolio` | Customer portfolio, loan applications, and repayments |
+| `/api/fds` | Fixed-deposit open, close, list, and maturity operations |
+| `/api/cards` | Card lifecycle, limits, and simulated payment operations |
+| `/api/admin` | Protected administration, identity, and audit operations |
+| `/api/audit` | Attach consented telemetry/photo data and trigger audit delivery |
+| `/api/grievance` | Store authenticated customer support grievances |
+| `/api/service_request` | Store authenticated service requests |
+| `/api/bbps` | Server-side simulated bill-payment workflow |
+| `/api/invest` | Server-side market quote lookup through Finnhub |
 
-Keep payment activity organized with a dashboard built around the information your team needs.
+## Banking workflows
 
-### Account transfers
+### Registration and login
 
-Manage account-to-account payment activity through a centralized interface.
+1. The customer submits validated registration data to `/api/register`.
+2. The server hashes the password, creates a `customer` user, and creates the linked account in a MongoDB transaction.
+3. Login verifies the bcrypt hash and account status, then returns a signed JWT.
+4. Protected requests verify the JWT, current database user status, role where required, and token version.
 
-### Step-up verification
+### Internal transfer
 
-Apply additional verification when transaction risk requires stronger controls.
+1. The customer enters a receiver account and amount. The server validates ownership, account status, amount precision, receiver existence, and idempotency.
+2. The server creates a pending transaction and a `TRANSFER_INITIATED` audit event. Funds are not debited at initiation.
+3. For an untrusted transfer, the UI displays a sender/receiver token exchange. A previous completed relationship may mark the transfer as trusted in the UI, but final approval remains server-controlled.
+4. The receiver gives consent and approves the transaction through `/api/approve`.
+5. A MongoDB transaction verifies the pending state and receiver, checks the sender balance, debits the sender, credits the receiver, and marks the transfer completed.
+6. The browser submits the consented audit telemetry/photo through `/api/audit`; the outbox then attempts Telegram delivery.
 
-### Transaction history
+The current prototype does not reserve funds when a transfer is first initiated. A final approval can fail if the sender balance is no longer sufficient.
 
-Review previous activity and maintain a clear record of payment events.
+### Loan lifecycle
 
-### Security auditing
+```text
+UNDER_REVIEW -> APPROVED -> DISBURSED -> ACTIVE -> CLOSED
+       \-> REJECTED
+```
 
-Route authorized audit events through a server-side gateway for operational review.
+The customer applies, an authorized reviewer/admin decides, and a protected disbursement credits the account. Repayments debit the account, record principal and interest separately, update the outstanding balance, and close the loan when fully paid.
 
-### Session protection
+### Fixed-deposit lifecycle
 
-Authenticated sessions use time-limited JWTs, with successful sessions configured to expire after seven days.
+1. The customer opens an FD after confirmation and a balance check.
+2. The server debits the account and creates the FD, ledger entry, and audit event in one MongoDB transaction.
+3. The deposit remains active until a maturity worker/admin action processes it, or the customer closes it early.
+4. Maturity or premature closure credits the settlement amount once and records the financial and audit entries.
 
-## Built for secure deployments
+FD maturity processing is an explicit API/worker operation; the current local server does not include an automatic scheduler.
 
-Secure-Pay separates application configuration from source code and browser-accessible assets.
+### Card lifecycle
 
-For local development, configuration is supplied through environment variables. For production deployments, the same variables can be configured through your hosting provider's protected environment settings.
+1. A customer submits an application.
+2. A reviewer/admin approves and activates it.
+3. The customer can block/unblock an active card and update the daily limit.
+4. `SIMULATE_PAYMENT` atomically checks the active state and daily limit, records a simulated card transaction, and creates an audit event.
 
-**Never place secrets in:**
+### Identity lookup lifecycle
 
-- `index.html`
-- Browser local storage
-- Public environment variables
-- Committed source code
-- Screenshots, logs, or other publicly accessible artifacts
+1. An authorized administrator/reviewer selects a customer from the MongoDB-backed list.
+2. The selected email can be sent to the configured OSINT PLATFORM service for Google enrichment.
+3. The selected mobile can be matched against the read-only SQLite source.
+4. Results are displayed only to the authorized workspace, and the lookup outcome is recorded as an audit event without persisting raw enrichment data.
 
-If a secret is ever exposed, it should be revoked and replaced immediately.
+## Simulated, partial, or frontend-only functions
 
-## Security operations, without exposing your infrastructure
+These functions should not be presented as production banking integrations:
 
-When configured by your organization, Secure-Pay can deliver security-audit events to a designated operations channel.
+- IMPS, NEFT, RTGS, and payment-method labels are UI choices; the current settlement path is internal account-to-account only.
+- Card payments are explicitly simulated and do not connect to a card network or merchant acquirer.
+- BBPS providers use simulated providers and the current UI does not expose a complete live biller integration.
+- The camera step records consent and an optional image; it is not biometric identity verification.
+- Beneficiary rows are currently maintained in the browser UI and are not a persistent backend beneficiary service.
+- Statement download is generated locally from the currently displayed transaction table, not from a separate statement API.
+- Investment quotes are a server-side Finnhub lookup and are not persisted or used for trading.
+- Grievances and service requests are stored, but no complete Telegram/support-team workflow is connected to them.
+- FD maturity requires an explicit administrator/worker operation; no built-in scheduler runs it automatically.
+- The OSINT PLATFORM and Windows/local SQLite source are local or separately hosted dependencies. A Vercel deployment cannot reach `127.0.0.1` or a Windows file path unless those services are separately hosted and securely exposed.
 
-The audit gateway can include contextual information such as:
+## Local setup
 
-- Transaction security events
-- IP-derived location information
-- User-agent information
-- A camera snapshot captured after explicit user consent
+### Prerequisites
 
-This information is intended for authorized security operations and should be handled according to your organization's privacy, retention, and access-control policies.
+- Node.js release with `node:sqlite` support.
+- MongoDB Atlas or another MongoDB deployment that supports the transactions used by the application. A standalone MongoDB process may not support all settlement workflows.
+- Optional: a separately running OSINT PLATFORM service and an approved read-only SQLite identity database.
 
-## Privacy and consent come first
-
-Security controls should never operate behind the user's back.
-
-Before biometric or camera-based verification is performed, users should be clearly informed about what is being collected, why it is required, and where the resulting information may be transmitted.
-
-Organizations deploying Secure-Pay are responsible for ensuring that biometric processing, camera capture, IP-derived location data, transaction information, and operational disclosures comply with applicable laws and internal policies.
-
-**Security should strengthen trust - not compromise it.**
-
-## Ready for safer payment operations?
-
-Bring transaction management, step-up verification, auditability, and security operations together in one dashboard.
-
-**Secure-Pay - verify the risk, protect the transaction.**
-
-## Technical deployment note
-
-For local development, install dependencies and start the development server:
+### Install and run
 
 ```bash
 npm install
 npm run dev
 ```
 
-Secure-Pay can then be accessed locally at:
+Open `http://localhost:3000`.
 
-```text
-http://localhost:3000
+For a production-style start command, use:
+
+```bash
+npm start
 ```
 
-Production deployments should configure all required environment variables through the hosting platform's protected environment settings. Never commit real credentials to source control.
+To promote an already registered account to administrator:
 
-**Required configuration includes:**
+```bash
+npm run bootstrap-admin
+```
 
-`MONGODB_URI` - `MONGODB_DB_NAME` - `JWT_SECRET` - `TELEGRAM_BOT_TOKEN` - `TELEGRAM_CHAT_ID` - `FINNHUB_API_KEY`
+Set `ADMIN_EMAIL` before running the bootstrap command. The script preserves the existing password hash and does not create a new account.
 
-## Loan workflow prototype
+### Environment configuration
 
-Customer loan applications are stored with the lifecycle `UNDER_REVIEW` → `APPROVED` → `DISBURSED` → `ACTIVE` → `CLOSED`; `REJECTED` is also supported. Approval, rejection, and disbursement are protected backend actions and require a JWT whose database user has `role: reviewer` or `role: admin`. Customers cannot approve or disburse their own applications.
+Copy `.env.example` to a local `.env` and replace every placeholder with a value appropriate for the environment. `.env` is intentionally ignored by Git and must never be committed.
 
-The authenticated loan API is exposed through `POST /api/portfolio` with actions `APPLY_LOAN`, `LOAN_PAYMENT`, `APPROVE_LOAN`, `REJECT_LOAN`, and `DISBURSE_LOAN`. Loan applications and repayments require an `idempotency_key`. The server calculates illustrative 12% annual EMI terms, validates ownership and state transitions, and records repayment principal and interest separately.
+| Variable | Use |
+| --- | --- |
+| `MONGODB_URI` | MongoDB connection string |
+| `MONGODB_DB_NAME` | Application database name |
+| `JWT_SECRET` | Long random JWT signing secret |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Server-side audit delivery configuration |
+| `FINNHUB_API_KEY` | Optional server-side market lookup key |
+| `FD_MATURITY_WORKER_TOKEN` | Optional protected FD maturity worker credential |
+| `ADMIN_EMAIL` | Existing account to promote with the bootstrap script |
+| `TRUST_PROXY`, `TRUSTED_PROXY_HOPS` | Trusted reverse-proxy request settings |
+| `IDENTITY_DB_PATH` | Approved read-only SQLite identity database path |
+| `IDENTITY_PROVIDER` | Identity provider mode, such as `osint` |
+| `OSINT_LOOKUP_URL` | Separately running OSINT PLATFORM lookup URL |
+| `JWT_ISSUER`, `JWT_AUDIENCE` | Optional JWT validation context |
 
-Loan audit events are created in the MongoDB `audit_events` outbox in the same transaction as the loan operation. The existing `/api/audit` endpoint attaches optional, explicitly consented telemetry/photo data and attempts Telegram delivery; failed deliveries remain `PENDING` for bounded, administrator-authorized retry. Routine portfolio reads do not send Telegram messages. This is a demonstration workflow, not a regulated lending implementation.
+Do not put real credentials, local private file paths, OSINT records, or investigation data in the repository, screenshots, logs, or public deployment configuration.
 
-## Fixed deposit workflow prototype
+## Vercel deployment
 
-FD operations use the authenticated `/api/fds` endpoint. `GET /api/fds` lists only the signed-in customer's deposits. `POST /api/fds` accepts `OPEN`, `CLOSE`, and the protected `PROCESS_MATURITY` action. Opening supports 12, 24, or 36 months at an illustrative 7.1% simple annual rate with a ₹5,000 minimum. The server calculates calendar-month maturity dates and stores all amounts in paise-style integer cents.
+The repository includes the existing single catch-all entry point `api/[...path].js`. It dispatches the same shared API router used by `server.js`; no banking API contract is changed by the rebrand.
 
-Opening and premature closure use idempotency keys and MongoDB transactions for the account balance, FD record, financial ledger and audit outbox. Early closure is full closure only and uses an illustrative 5.1% annual rate for elapsed whole months plus a 10% penalty on calculated interest. Maturity processing is restricted to reviewer/admin identities or a separately configured `FD_MATURITY_WORKER_TOKEN`, credits proceeds once, and records the `ACTIVE → MATURED → CLOSED` history. Telegram delivery uses the shared audit outbox; delivery failure leaves the committed financial event pending for retry.
+For an existing Vercel project, configure the required environment variables in Vercel's protected settings and deploy from the repository's normal integration. Do not assume that a local `.env`, Windows SQLite path, `127.0.0.1` OSINT URL, or local MongoDB address is available to Vercel. OSINT and identity services must be separately reachable, authenticated, and governed if they are required in a hosted environment.
 
-## Cards and daily limits prototype
+## Security and privacy notes
 
-Card operations use the authenticated `/api/cards` endpoint. `GET /api/cards` lists only the signed-in customer's masked cards. `POST /api/cards` supports `APPLY`, protected reviewer/admin `APPROVE` and `ACTIVATE`, customer-owned `BLOCK` and `UNBLOCK`, `SET_LIMIT`, and `SIMULATE_PAYMENT`. Card applications remain pending until an authorized reviewer approves and activates them.
+- Database, JWT, Telegram, and market-provider credentials are read server-side; they are not embedded in `index.html`.
+- Passwords are stored as bcrypt hashes, not plaintext.
+- Role checks and current account status are enforced in protected backend routes.
+- Financial actions use idempotency keys and MongoDB transactions where implemented.
+- Audit delivery is best-effort with bounded retry; a browser closing before `/api/audit` can leave a committed event waiting for authorized review.
+- JWTs are stored in browser `localStorage` by the current frontend. Production deployments should review this choice and add an appropriate threat model and browser security policy.
+- Financial amounts use integer paise-style values in the ledger paths, while some account balance paths still use numeric MongoDB values. This prototype needs a monetary-type standardization before regulated production use.
+- Camera, IP, OSINT, and transaction data require explicit consent, access control, retention rules, and legal/privacy review.
 
-Simulated card payments never expose or create full card numbers, CVVs, or real card credentials. Active cards accumulate server-side daily spending in MongoDB; blocked cards and concurrent requests over the configured limit are rejected atomically. Card actions use idempotency keys, MongoDB transactions, and the shared Telegram audit outbox. The UI labels these as simulated transactions and does not imply that a real card has been issued.
+## Verification
 
-## Administrator dashboard
+Run the repository test suite with:
 
-Administrators use the protected `/api/admin` route and the separate in-app operations workspace. The dashboard provides database-backed metrics and paginated views for customers, transactions, loans, fixed deposits, cards and audit events. Loan approval/rejection/disbursement and card approval/activation are server-authorized actions with conditional state transitions and audit events; completed ledger records are not editable.
+```bash
+npm test
+```
 
-To bootstrap an administrator, create the account through the normal registration flow with its intended password, set `ADMIN_EMAIL` to that registered email in the server environment, and run `npm run bootstrap-admin`. The bootstrap only promotes the existing account and preserves its password hash; it never creates an account or changes the password. Public registration always creates `customer` users. The dashboard may refresh metrics periodically, but reads do not create audit events or trigger Telegram delivery; customer polling continues to reconcile authoritative backend state. This prototype does not add WebSockets or SSE infrastructure.
+The current test command runs the Node security tests in `test/security.test.js`. Syntax checks should also be run for backend JavaScript and the inline browser script before deployment.
 
-For a local MongoDB installation, use `MONGODB_URI=mongodb://127.0.0.1:27017`. For MongoDB Atlas, confirm the database user password, grant the user access to the `securepay` database, and add the current IP address to Atlas Network Access. If the password contains characters such as `@`, `:`, `/`, or `#`, URL-encode them in the connection string.
-
-## Deployment and API routing
-
-The deployable API surface uses the single Vercel catch-all entry point `api/[...path].js`; shared endpoint implementations live under `lib/api/`. Existing paths such as `/api/login`, `/api/sync`, `/api/portfolio`, and `/api/transfer` are dispatched without changing their contracts. This keeps Vercel API function discovery within the Hobby limit while the local `server.js` uses the same router.
-
-The browser uses same-origin relative API paths by default. For local development through a separate static server, define `window.SECUREPAY_API_ORIGIN` before the application script with an explicitly trusted local API origin. A deployed site should leave it unset; it must never be set to localhost in production.
-
-Set `TRUST_PROXY=true` only when the deployment platform is a trusted proxy and supplies the request forwarding headers. Leave it `false` for direct local development. Configure `JWT_ISSUER` and `JWT_AUDIENCE` consistently if issuer/audience validation is enabled.
-
-If a Telegram credential or other secret is exposed in a repository, deployment log, screenshot, or chat, revoke it immediately and replace it across every affected environment.
+PRATYAY is an educational and operational workflow prototype. It is not a licensed bank, payment processor, card issuer, identity provider, or regulated lending platform.
